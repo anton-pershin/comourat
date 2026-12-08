@@ -86,7 +86,7 @@ flowchart TD
 4. [x] Run the focused tests and fix failures.
 5. [x] Review the specification and implementation.
 6. [x] Run the complete suite and all repository quality checks.
-7. [ ] Push the assigned branch and open a draft pull request linked to issue #34.
+7. [x] Push the assigned branch and open a draft pull request linked to issue #34.
 
 #### 3.4 Modification summary
 
