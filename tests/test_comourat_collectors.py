@@ -103,7 +103,7 @@ class TestDefaultModelCollectionMetadata:
             def get_references(self, identity, limit=None):
                 return [record]
 
-        candidates, _ = SeedExpanderCore(
+        candidates, lines = SeedExpanderCore(
             paper_graph_client=GraphClient(),
             forward_budget=1,
             search_budget=1,
@@ -115,6 +115,12 @@ class TestDefaultModelCollectionMetadata:
             "backward_references",
             "forward_citations",
             "relevance_search",
+        ]
+        assert lines == [
+            "Seeds expanded: 1, skipped: 0, candidates out: 1",
+            "forward_citations: 1 candidates",
+            "relevance_search: 1 candidates",
+            "backward_references: 1 candidates",
         ]
 
 
