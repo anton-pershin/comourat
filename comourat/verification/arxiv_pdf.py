@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from difflib import SequenceMatcher
 from enum import StrEnum
@@ -10,6 +11,8 @@ from pydantic import BaseModel
 
 from comourat.clients.arxiv import ARXIV_PDF_URL_TEMPLATE, ArxivClient
 from comourat.models import PaperRecord
+
+logger = logging.getLogger(__name__)
 
 _WHITESPACE_RUN = re.compile(r"\s+")
 
@@ -98,4 +101,11 @@ class ArxivPdfVerifierCore:
                     reason="api_error",
                 )
             outcomes.append(outcome)
+            logger.info(
+                "arXiv PDF verification %d/%d: paper=%r status=%s",
+                index + 1,
+                len(papers),
+                paper.title,
+                outcome.status,
+            )
         return ArxivPdfVerificationCollection(outcomes=outcomes)

@@ -70,13 +70,13 @@ flowchart TD
 
 #### 3.3 Todo list
 
-1. [ ] Write the specification and focused tests.
-2. [ ] Run the focused tests and confirm that the new progress test fails.
-3. [ ] Implement per-paper INFO progress logging.
-4. [ ] Run the focused tests and fix failures.
-5. [ ] Review the specification and implementation.
-6. [ ] Run the complete suite and all repository quality checks.
-7. [ ] Push the assigned branch and open a draft pull request linked to issue #36.
+1. [x] Write the specification and focused tests.
+2. [x] Run the focused tests and confirm that the new progress test fails.
+3. [x] Implement per-paper INFO progress logging.
+4. [x] Run the focused tests and fix failures.
+5. [x] Review the specification and implementation.
+6. [x] Run the complete suite and all repository quality checks.
+7. [x] Push the assigned branch and open a draft pull request linked to issue #36.
 
 #### 3.4 Modification summary
 
