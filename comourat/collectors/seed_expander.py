@@ -98,17 +98,51 @@ class SeedExpanderCore:
         """Expand seeds; returns (candidates, summary_lines).
 
         `seeds` is any iterable of objects with title, arxiv_id, doi.
+        An ordinary graph-operation exception skips only the affected seed.
+        Candidate-conversion exceptions and BaseException subclasses propagate.
         The returned lines mirror the mourat monitoring summary so the
         adapter can pass them through unchanged.
         """
         merged: dict[tuple[str, str], tuple[PaperCandidate, set[str]]] = {}
         per_gen = {GEN_FORWARD: 0, GEN_SEARCH: 0, GEN_BACKWARD: 0}
+        successful_seeds = 0
+        skipped_seeds = 0
         for seed in seeds:
-            for generator, records in (
-                (GEN_FORWARD, self._forward(seed)),
-                (GEN_SEARCH, self._search(seed)),
-                (GEN_BACKWARD, self._backward(seed)),
+            staged: list[tuple[str, list[PaperRecord]]] = []
+            failed = False
+            for generator, operation in (
+                (GEN_FORWARD, self._forward),
+                (GEN_SEARCH, self._search),
+                (GEN_BACKWARD, self._backward),
             ):
+                try:
+                    records = operation(seed)
+                except Exception as exc:  # pylint: disable=broad-exception-caught
+                    content_item_id = getattr(seed, "content_item_id", None)
+                    content_item_context = (
+                        f"content_item_id={content_item_id}, "
+                        if content_item_id is not None
+                        else ""
+                    )
+                    logger.warning(
+                        "Seed expansion failed for seed '%s' "
+                        "(%sarxiv_id=%s, doi=%s) during %s: %s; "
+                        "the seed's remaining expansion is skipped while "
+                        "other seeds continue.",
+                        seed.title,
+                        content_item_context,
+                        seed.arxiv_id,
+                        seed.doi,
+                        generator,
+                        exc,
+                    )
+                    skipped_seeds += 1
+                    failed = True
+                    break
+                staged.append((generator, records))
+            if failed:
+                continue
+            for generator, records in staged:
                 for record in records:
                     candidate = candidate_from_record(record, self.candidate_model)
                     if candidate is None:
@@ -119,10 +153,14 @@ class SeedExpanderCore:
                     else:
                         merged[key] = (candidate, {generator})
                     per_gen[generator] += 1
+            successful_seeds += 1
             logger.debug("expanded seed '%s'", to_title_preview(seed.title))
         for candidate, generators in merged.values():
             candidate.provenance = sorted(generators)
-        lines = [f"Seeds expanded: {len(seeds)}, candidates out: {len(merged)}"]
+        lines = [
+            f"Seeds expanded: {successful_seeds}, skipped: {skipped_seeds}, "
+            f"candidates out: {len(merged)}"
+        ]
         lines.extend(f"{name}: {count} candidates" for name, count in per_gen.items())
         return (
             PaperCandidateCollection(papers=[x[0] for x in merged.values()]),
