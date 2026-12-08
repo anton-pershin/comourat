@@ -1,5 +1,6 @@
 """Standalone tests for neutral arXiv PDF verification (spec 22, AC9)."""
 
+import logging
 from unittest.mock import MagicMock
 
 from comourat.models import PaperRecord
@@ -7,6 +8,8 @@ from comourat.verification.arxiv_pdf import (
     ArxivPdfVerificationStatus,
     ArxivPdfVerifierCore,
 )
+
+CORE_LOGGER = "comourat.verification.arxiv_pdf"
 
 
 def _paper(title="Attention Is All You Need"):
@@ -87,6 +90,48 @@ class TestArxivPdfVerifierCore:
 
         assert outcome.status == ArxivPdfVerificationStatus.TITLE_MISMATCH
 
-    def test_empty_input_returns_empty_outcomes(self):
+    def test_logs_one_info_progress_record_per_paper(self, caplog):
+        papers = [
+            _paper("Verified\npaper"),
+            _paper("Missing paper"),
+            _paper("Mismatched paper"),
+            _paper("Failed paper"),
+        ]
+        client = MagicMock()
+        client.search_by_title.side_effect = [
+            ("1706.03762", "Verified\npaper"),
+            None,
+            ("2401.99999", "Different title"),
+            TimeoutError("request timed out"),
+        ]
+        core, _ = _verifier(client)
+
+        with caplog.at_level(logging.INFO, logger=CORE_LOGGER):
+            result = core.verify(papers)
+
+        records = [record for record in caplog.records if record.name == CORE_LOGGER]
+        assert [record.levelno for record in records] == [logging.INFO] * 4
+        assert [record.getMessage() for record in records] == [
+            "arXiv PDF verification 1/4: paper='Verified\\npaper' status=verified",
+            "arXiv PDF verification 2/4: paper='Missing paper' status=not_found",
+            "arXiv PDF verification 3/4: paper='Mismatched paper' "
+            "status=title_mismatch",
+            "arXiv PDF verification 4/4: paper='Failed paper' status=api_error",
+        ]
+        assert "\n" not in records[0].getMessage()
+        assert [outcome.status for outcome in result.outcomes] == [
+            ArxivPdfVerificationStatus.VERIFIED,
+            ArxivPdfVerificationStatus.NOT_FOUND,
+            ArxivPdfVerificationStatus.TITLE_MISMATCH,
+            ArxivPdfVerificationStatus.API_ERROR,
+        ]
+        assert result.outcomes[0].pdf_url == "https://arxiv.org/pdf/1706.03762"
+
+    def test_empty_input_returns_empty_outcomes_without_progress_logs(self, caplog):
         core, _ = _verifier()
-        assert core.verify([]).outcomes == []
+
+        with caplog.at_level(logging.INFO, logger=CORE_LOGGER):
+            result = core.verify([])
+
+        assert result.outcomes == []
+        assert not [record for record in caplog.records if record.name == CORE_LOGGER]
