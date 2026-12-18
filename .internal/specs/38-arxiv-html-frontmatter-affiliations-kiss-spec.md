@@ -94,7 +94,7 @@ BeautifulSoup remains the only HTML parser. Small helpers clean visible text, re
 4. [x] Implement candidate-name propagation, standalone explicit extraction, and the scoped Option B fallback.
 5. [x] Run focused tests and fix extraction, precedence, cleaning, and negative-control failures.
 6. [x] Run the complete offline suite and all repository quality checks.
-7. [ ] Update this specification with implementation evidence, push the assigned branch, and open a draft pull request.
+7. [x] Update this specification with implementation evidence, push the assigned branch, and open [draft pull request #39](https://github.com/anton-pershin/comourat/pull/39).
 8. [ ] Wait for required CI on the exact head, resolve review no-pass items, and mark the pull request ready.
 9. [ ] After maintainer integration, record the merged Comourat commit for Mourat issue #51.
 
@@ -105,7 +105,7 @@ BeautifulSoup remains the only HTML parser. Small helpers clean visible text, re
 - The complete offline suite passes **710 tests**. No live provider access or credentials are used by the test suite.
 - `black --check comourat tests` leaves 59 files unchanged; `isort --check-only comourat tests` passes; `pylint comourat` reports 10.00/10; `mypy comourat` reports no issues in 33 source files; `python -m build` builds the source and wheel distributions; and `git diff --check` passes.
 - Supplemental live-markup diagnostics, which are not automated-test dependencies, matched the exact expected mappings for `2612.27765`, `2612.28819`, `2612.28182`, `2612.28357`, `2612.28907`, and `2612.29160`. The large `2612.29390` response exceeded the diagnostic command timeout. Its controlled fixture reproduces the inspected three-column source table, and its offline tests pass.
-- Dependency integration: pull request and merged commit are pending. The merged commit must be recorded here and supplied to Mourat issue #51 after maintainer integration.
+- Dependency integration: [pull request #39](https://github.com/anton-pershin/comourat/pull/39) records the implementation. The merged commit is pending maintainer integration and must be recorded here and supplied to Mourat issue #51.
 
 #### 3.4 Modification summary
 
