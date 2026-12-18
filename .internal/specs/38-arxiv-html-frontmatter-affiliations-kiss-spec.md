@@ -90,15 +90,24 @@ BeautifulSoup remains the only HTML parser. Small helpers clean visible text, re
 
 1. [x] Read the approved Mourat specification, investigation, and maintainer Option B decision.
 2. [x] Create the Comourat KISS specification without new terminology or constitution changes.
-3. [ ] Add controlled tests and confirm that the seven new examples fail before implementation.
-4. [ ] Implement candidate-name propagation, standalone explicit extraction, and the scoped Option B fallback.
-5. [ ] Run focused tests and fix extraction, precedence, cleaning, and negative-control failures.
-6. [ ] Run the complete offline suite and all repository quality checks.
+3. [x] Add controlled tests and confirm that the seven new examples fail before implementation.
+4. [x] Implement candidate-name propagation, standalone explicit extraction, and the scoped Option B fallback.
+5. [x] Run focused tests and fix extraction, precedence, cleaning, and negative-control failures.
+6. [x] Run the complete offline suite and all repository quality checks.
 7. [ ] Update this specification with implementation evidence, push the assigned branch, and open a draft pull request.
 8. [ ] Wait for required CI on the exact head, resolve review no-pass items, and mark the pull request ready.
 9. [ ] After maintainer integration, record the merged Comourat commit for Mourat issue #51.
 
-#### 3.3 Modification summary
+#### 3.3 Implementation evidence
+
+- The unchanged base passed eight focused tests. After adding the new tests and before parser implementation, 15 tests failed and ten passed. The failures covered the absent candidate-name argument, all seven new examples, precedence calls, and the fetcher bridge.
+- The implemented focused file passes all 25 tests. The focused affiliation and collector files pass 31 tests together.
+- The complete offline suite passes **710 tests**. No live provider access or credentials are used by the test suite.
+- `black --check comourat tests` leaves 59 files unchanged; `isort --check-only comourat tests` passes; `pylint comourat` reports 10.00/10; `mypy comourat` reports no issues in 33 source files; `python -m build` builds the source and wheel distributions; and `git diff --check` passes.
+- Supplemental live-markup diagnostics, which are not automated-test dependencies, matched the exact expected mappings for `2612.27765`, `2612.28819`, `2612.28182`, `2612.28357`, `2612.28907`, and `2612.29160`. The large `2612.29390` response exceeded the diagnostic command timeout. Its controlled fixture reproduces the inspected three-column source table, and its offline tests pass.
+- Dependency integration: pull request and merged commit are pending. The merged commit must be recorded here and supplied to Mourat issue #51 after maintainer integration.
+
+#### 3.4 Modification summary
 
 | File | Action |
 |------|--------|
