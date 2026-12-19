@@ -29,8 +29,8 @@ Add focused tests to `tests/test_comourat_arxiv_html_affiliations.py` without we
 
 - **T1 — Existing-layout regression.** Covers R1, R7, and B1. Retain and run the exact fixtures for `2611.27741`, `2611.27712`, `2611.27100`, `2611.27092`, and `2611.27500`. Assert exact mappings, affiliation order, duplicate removal, email exclusion, note exclusion, and correspondence removal.
 - **T2 — Standalone table.** Covers R2, R3, R7, and B2. Use controlled markup from `2612.29390` with three author columns, two affiliation rows, and one email row outside `ltx_personname`. Assert the exact three mappings and clean keys.
-- **T3 — Custom numbered paragraphs.** Covers R2, R3, R5, R7, and B3. Use controlled markup from `2612.29160` with nested numeric superscripts, math markers, ten authors, three affiliation entries, and a correspondence note. Assert every exact mapping and clean key.
-- **T4 — Option B examples.** Covers R2, R4, R5, R7, and B4 through B6. Use controlled markup from `2612.27765`, `2612.28819`, `2612.28182`, `2612.28357`, and `2612.28907`. Assert exact mappings, institution order, clean candidate keys, excluded emails and notes, and shared assignment to every candidate author.
+- **T3 — Custom numbered paragraphs.** Covers R2, R3, R5, R7, and B3. Use controlled markup from `2612.29160` with nested numeric superscripts, math markers, ten authors, three affiliation entries, and a correspondence note. Assert every exact mapping and clean key. Include a candidate name split across nested inline tags.
+- **T4 — Option B examples.** Covers R2, R4, R5, R7, and B4 through B6. Use controlled markup from `2612.27765`, `2612.28819`, `2612.28182`, `2612.28357`, and `2612.28907`. Assert exact mappings, institution order, clean candidate keys, excluded emails and notes, and shared assignment to every candidate author. Include trailing thanks-note text without a period and without a space after a period.
 - **T5 — Precedence and negative controls.** Covers R4, R5, R7, B7, and B8. Combine usable existing and standalone explicit mappings with unmarked blocks and assert that fallback adds nothing. Separately test a correspondence-only thanks note, an email-only block, an unrelated frontmatter note, body-only institution text, and no affiliation markup. Assert empty extraction or unchanged explicit mappings.
 - **T6 — Fetch contract and candidate-name bridge.** Covers R1, R2, R6, R7, and B2 through B8. Use mocked Atom and HTML responses. Verify that candidate author names reach extraction, publication dates and request behavior remain intact, partial mappings remain unchanged, and all-empty results retain the unknown outcome. Verify that an HTML-only helper call remains valid.
 - **T7 — Complete verification.** Covers all requirements and variants. Run focused tests, the complete offline suite, formatting, import-order, lint, type, build, and whitespace checks. Review the module documentation and this spec against the implementation.
@@ -84,7 +84,7 @@ flowchart TD
   classDef changed fill:#d9fdd2,stroke:#267326,stroke-width:2px;
 ```
 
-BeautifulSoup remains the only HTML parser. Small helpers clean visible text, recognize candidate-anchored explicit evidence, and extract supported frontmatter lines. The existing merge helper retains explicit order and exact duplicate removal. A separate shared-assignment path prevents empty or dirty explicit keys from contaminating Option B results. No source, model, configuration, or assessor interface is added.
+BeautifulSoup remains the only HTML parser. Small helpers clean visible text, recognize candidate-anchored explicit evidence, and extract supported frontmatter lines. The custom parser iterates only nodes before the first body section and joins nested inline text without inserting spaces into candidate names. Thanks-note cleaning accepts trailing-text boundaries with or without sentence punctuation. The existing merge helper retains explicit order and exact duplicate removal. A separate shared-assignment path prevents empty or dirty explicit keys from contaminating Option B results. No source, model, configuration, or assessor interface is added.
 
 #### 3.2 Todo list
 
@@ -101,8 +101,9 @@ BeautifulSoup remains the only HTML parser. Small helpers clean visible text, re
 #### 3.3 Implementation evidence
 
 - The unchanged base passed eight focused tests. After adding the new tests and before parser implementation, 15 tests failed and ten passed. The failures covered the absent candidate-name argument, all seven new examples, precedence calls, and the fetcher bridge.
-- The implemented focused file passes all 25 tests. The focused affiliation and collector files pass 31 tests together.
-- The complete offline suite passes **710 tests**. No live provider access or credentials are used by the test suite.
+- The initial focused file passed 25 tests. After the maintenance review, three new regression cases failed before the fixes. The revised focused file passes all 28 tests, and the focused affiliation and collector files pass 34 tests together.
+- The initial complete offline suite passed 710 tests. The revised complete offline suite passes **713 tests**. No live provider access or credentials are used by the test suite.
+- The review revision removes trailing thanks-note text with or without sentence punctuation, stops custom-parser iteration at the first body section, and recognizes candidate names split across nested inline tags.
 - `black --check comourat tests` leaves 59 files unchanged; `isort --check-only comourat tests` passes; `pylint comourat` reports 10.00/10; `mypy comourat` reports no issues in 33 source files; `python -m build` builds the source and wheel distributions; and `git diff --check` passes.
 - Supplemental live-markup diagnostics, which are not automated-test dependencies, matched the exact expected mappings for `2612.27765`, `2612.28819`, `2612.28182`, `2612.28357`, `2612.28907`, and `2612.29160`. The large `2612.29390` response exceeded the diagnostic command timeout. Its controlled fixture reproduces the inspected three-column source table, and its offline tests pass.
 - Dependency integration: [pull request #39](https://github.com/anton-pershin/comourat/pull/39) records the implementation. The merged commit is pending maintainer integration and must be recorded here and supplied to Mourat issue #51.

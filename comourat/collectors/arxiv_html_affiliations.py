@@ -16,9 +16,10 @@ import logging
 import re
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 
 import httpx
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import BeautifulSoup, NavigableString, PageElement, Tag
 
 from comourat.models import PaperCandidateCollection
 
@@ -31,7 +32,7 @@ _EMAIL_RE = re.compile(
     re.IGNORECASE,
 )
 _THANKS_TRAILING_RE = re.compile(
-    r"\.\s+(?:This\s+(?:work|research|paper)\b|We\s+thank\b|"
+    r"(?:\.\s*|\s+)(?:This\s+(?:work|research|paper)\b|We\s+thank\b|"
     r"Acknowledg\w*\b|Code\b|Data\b).*$",
     re.IGNORECASE,
 )
@@ -80,6 +81,7 @@ def _normalized_text(
     *,
     excluded_tags: frozenset[str] = frozenset(),
     excluded_classes: frozenset[str] = frozenset(),
+    text_separator: str = " ",
 ) -> str:
     """Return normalized visible text, excluding selected nested markup."""
     parts: list[str] = []
@@ -94,7 +96,7 @@ def _normalized_text(
             parent = parent.parent
         if not excluded:
             parts.append(str(text))
-    return " ".join(" ".join(parts).split())
+    return " ".join(text_separator.join(parts).split())
 
 
 def _clean_affiliation_string(text: str) -> str:
@@ -119,16 +121,28 @@ def _visible_affiliation_text(
     return _clean_affiliation_string(text)
 
 
+def _is_body_section(node: Tag) -> bool:
+    return node.name == "section" and any(
+        _SECTION_CLASS_RE.fullmatch(name) for name in _class_names(node)
+    )
+
+
 def _is_frontmatter(node: Tag) -> bool:
     """Return whether a node precedes the first document body section."""
     current: Tag | None = node
     while isinstance(current, Tag):
-        if current.name == "section" and any(
-            _SECTION_CLASS_RE.fullmatch(name) for name in _class_names(current)
-        ):
+        if _is_body_section(current):
             return False
         current = current.parent
     return node.find_previous("section", class_=_SECTION_CLASS_RE) is None
+
+
+def _frontmatter_descendants(soup: BeautifulSoup) -> Iterator[PageElement]:
+    """Yield frontmatter nodes without visiting the document body."""
+    for node in soup.descendants:
+        if isinstance(node, Tag) and _is_body_section(node):
+            break
+        yield node
 
 
 def _is_excluded_fallback_node(node: Tag) -> bool:
@@ -337,8 +351,13 @@ def _extract_numbered_affiliations(soup: BeautifulSoup) -> dict[str, list[str]]:
 def _custom_affiliation_references(soup: BeautifulSoup) -> dict[str, str]:
     """Read direct numeric references from custom affiliation paragraphs."""
     affiliations: dict[str, str] = {}
-    for node in soup.select(".ltx_p > .ltx_text"):
-        if not _is_frontmatter(node) or node.find_parent(class_="ltx_font_bold"):
+    for node in _frontmatter_descendants(soup):
+        if not isinstance(node, Tag) or "ltx_text" not in _class_names(node):
+            continue
+        parent = node.parent
+        if not isinstance(parent, Tag) or "ltx_p" not in _class_names(parent):
+            continue
+        if node.find_parent(class_="ltx_font_bold"):
             continue
         marker = next(
             (
@@ -371,22 +390,19 @@ def _extract_custom_numbered_affiliations(
     if not affiliations or not candidates:
         return {}
 
-    for text in soup.find_all(string=True):
-        candidate = " ".join(str(text).split())
-        if candidate not in candidates:
-            continue
-        node = text.parent
-        if not isinstance(node, Tag) or not _is_frontmatter(node):
-            continue
-        clean_name = _normalized_text(
-            node,
-            excluded_tags=_AFFILIATION_EXCLUDED_TAGS,
-            excluded_classes=frozenset({"ltx_ERROR"}),
-        )
-        if clean_name != candidate:
+    for node in _frontmatter_descendants(soup):
+        if not isinstance(node, Tag) or "ltx_text" not in _class_names(node):
             continue
         marker = node.find("sup", class_="ltx_sup")
         if marker is None:
+            continue
+        candidate = _normalized_text(
+            node,
+            excluded_tags=_AFFILIATION_EXCLUDED_TAGS,
+            excluded_classes=frozenset({"ltx_ERROR"}),
+            text_separator="",
+        )
+        if candidate not in candidates:
             continue
         marker_text = _normalized_text(marker, excluded_tags=frozenset({"math"}))
         references = [

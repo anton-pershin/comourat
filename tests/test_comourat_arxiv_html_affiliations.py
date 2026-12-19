@@ -580,6 +580,16 @@ def test_custom_numbered_paragraphs_use_nested_references_and_clean_names():
     )
 
 
+def test_custom_numbered_parser_supports_names_split_across_inline_tags():
+    html = CUSTOM_NUMBERED_HTML.replace(
+        "Zhuoyu Wu", 'Zhuoyu <span class="ltx_text">W</span>u'
+    )
+
+    assert _extract_affiliations(html, CUSTOM_NUMBERED_AUTHORS) == (
+        CUSTOM_NUMBERED_EXPECTED
+    )
+
+
 @pytest.mark.parametrize(
     ("arxiv_id", "html", "authors", "affiliations"),
     [
@@ -633,6 +643,24 @@ def test_option_b_frontmatter_layouts_share_clean_affiliations(
             "Body University",
             "\\corresponding",
         )
+    )
+
+
+@pytest.mark.parametrize(
+    "trailing",
+    [
+        " This work builds on earlier research",
+        ".We thank the reviewers",
+    ],
+    ids=["without-period", "without-space-after-period"],
+)
+def test_thanks_affiliation_removes_trailing_text_without_sentence_spacing(trailing):
+    html = THANKS_AFFILIATION_HTML.replace(
+        "). This work builds on earlier research", f"){trailing}"
+    )
+
+    assert _extract_affiliations(html, THANKS_AFFILIATION_AUTHORS) == (
+        _shared_affiliations(THANKS_AFFILIATION_AUTHORS, ["OpenKedge Research"])
     )
 
 
