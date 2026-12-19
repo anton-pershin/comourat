@@ -2,7 +2,10 @@
 
 arXiv's cheap metadata surfaces (RSS feed, abs page, Atom API) carry no
 affiliations. The HTML rendering at https://arxiv.org/html/<id>v1 can carry
-inline affiliation spans, numbered affiliation notes, or tabular author blocks.
+inline affiliation spans, numbered affiliation notes, tabular author blocks,
+standalone author tables, custom numbered paragraphs, or unmarked frontmatter
+blocks. Candidate names anchor the additional layouts. Unmarked institutions
+are shared by every candidate only when no explicit affiliation is available.
 
 Deterministic fetching only — no LLM. Papers whose render is missing
 (HTTP error) or carries no non-empty affiliations get affiliations=None:
@@ -13,15 +16,55 @@ import logging
 import re
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 
 import httpx
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import BeautifulSoup, NavigableString, PageElement, Tag
 
 from comourat.models import PaperCandidateCollection
 
 logger = logging.getLogger(__name__)
 
 _CORRESPONDENCE_RE = re.compile(r"\s*Correspondence\s+to\s*:.*$", re.IGNORECASE)
+_SECTION_CLASS_RE = re.compile(r"^ltx_(?:section|subsection|subsubsection)$")
+_EMAIL_RE = re.compile(
+    r"(?:\{[^{}]+\}|[A-Z0-9._%+-]+)@[A-Z0-9.-]+\.[A-Z]{2,}",
+    re.IGNORECASE,
+)
+_THANKS_TRAILING_RE = re.compile(
+    r"(?:\.\s*|\s+)(?:This\s+(?:work|research|paper)\b|We\s+thank\b|"
+    r"Acknowledg\w*\b|Code\b|Data\b).*$",
+    re.IGNORECASE,
+)
+_UNRELATED_NOTE_RE = re.compile(
+    r"^(?:Corresponding\b|Correspondence\b|Equal\s+contribution\b|"
+    r"These\s+authors\b|This\b|We\b|Acknowledg\w*\b|Funded\s+by\b|"
+    r"Supported\s+by\b|Code\b|Data\b|Project\s+page\b|GitHub\s+repo\b|"
+    r"Unrelated\s+note\b)",
+    re.IGNORECASE,
+)
+_AFFILIATION_EXCLUDED_TAGS = frozenset({"sup", "math"})
+_AFFILIATION_EXCLUDED_CLASSES = frozenset(
+    {
+        "ltx_ERROR",
+        "ltx_note_mark",
+        "ltx_note_type",
+        "ltx_contact_name",
+        "ltx_font_typewriter",
+        "ltx_phantom",
+    }
+)
+_FALLBACK_EXCLUDED_CLASSES = frozenset(
+    {
+        "ltx_abstract",
+        "ltx_authors",
+        "ltx_note",
+        "ltx_figure",
+        "ltx_table",
+        "ltx_tabular",
+        "ltx_bibliography",
+    }
+)
 
 
 def _class_names(node: Tag) -> frozenset[str]:
@@ -38,6 +81,7 @@ def _normalized_text(
     *,
     excluded_tags: frozenset[str] = frozenset(),
     excluded_classes: frozenset[str] = frozenset(),
+    text_separator: str = " ",
 ) -> str:
     """Return normalized visible text, excluding selected nested markup."""
     parts: list[str] = []
@@ -52,7 +96,69 @@ def _normalized_text(
             parent = parent.parent
         if not excluded:
             parts.append(str(text))
-    return " ".join(" ".join(parts).split())
+    return " ".join(text_separator.join(parts).split())
+
+
+def _clean_affiliation_string(text: str) -> str:
+    """Remove non-affiliation text while preserving institution punctuation."""
+    text = " ".join(text.split())
+    text = _EMAIL_RE.sub("", text)
+    text = _CORRESPONDENCE_RE.sub("", text)
+    text = re.sub(r"\(\s*\)", "", text)
+    text = " ".join(text.split()).strip()
+    text = re.sub(r"^(?:(?:&|,|;)\s*|\band\b\s*)+", "", text, flags=re.IGNORECASE)
+    return text.strip(" ,;<>")
+
+
+def _visible_affiliation_text(
+    node: Tag, *, extra_excluded_classes: frozenset[str] = frozenset()
+) -> str:
+    text = _normalized_text(
+        node,
+        excluded_tags=_AFFILIATION_EXCLUDED_TAGS,
+        excluded_classes=_AFFILIATION_EXCLUDED_CLASSES | extra_excluded_classes,
+    )
+    return _clean_affiliation_string(text)
+
+
+def _is_body_section(node: Tag) -> bool:
+    return node.name == "section" and any(
+        _SECTION_CLASS_RE.fullmatch(name) for name in _class_names(node)
+    )
+
+
+def _is_frontmatter(node: Tag) -> bool:
+    """Return whether a node precedes the first document body section."""
+    current: Tag | None = node
+    while isinstance(current, Tag):
+        if _is_body_section(current):
+            return False
+        current = current.parent
+    return node.find_previous("section", class_=_SECTION_CLASS_RE) is None
+
+
+def _frontmatter_descendants(soup: BeautifulSoup) -> Iterator[PageElement]:
+    """Yield frontmatter nodes without visiting the document body."""
+    for node in soup.descendants:
+        if isinstance(node, Tag) and _is_body_section(node):
+            break
+        yield node
+
+
+def _is_excluded_fallback_node(node: Tag) -> bool:
+    current: Tag | None = node
+    while isinstance(current, Tag):
+        classes = _class_names(current)
+        if classes & _FALLBACK_EXCLUDED_CLASSES or any(
+            "acknowledg" in name.lower() for name in classes
+        ):
+            return True
+        current = current.parent
+    return False
+
+
+def _valid_unmarked_affiliation(text: str) -> bool:
+    return bool(text) and _UNRELATED_NOTE_RE.match(text) is None
 
 
 def _add_affiliations(
@@ -97,36 +203,62 @@ def _extract_inline_affiliations(soup: BeautifulSoup) -> dict[str, list[str]]:
     return result
 
 
+def _extract_table_affiliations(
+    table: Tag, candidate_authors: frozenset[str] | None = None
+) -> dict[str, list[str]]:
+    """Align bold name rows and affiliation rows in one author table."""
+    result: dict[str, list[str]] = {}
+    current_authors: list[str] = []
+    for row in table.select(".ltx_tr"):
+        cells = row.select(".ltx_td")
+        if not cells:
+            continue
+        if any(cell.select_one(".ltx_font_bold") for cell in cells):
+            current_authors = []
+            for cell in cells:
+                author = _normalized_text(
+                    cell,
+                    excluded_tags=frozenset({"sup"}),
+                    excluded_classes=frozenset({"ltx_font_typewriter"}),
+                )
+                if candidate_authors is not None and author not in candidate_authors:
+                    author = ""
+                current_authors.append(author)
+                _add_affiliations(result, author, [])
+            continue
+        if any(cell.select_one(".ltx_font_typewriter") for cell in cells):
+            current_authors = []
+            continue
+        for author, cell in zip(current_authors, cells, strict=False):
+            affiliation = _normalized_text(cell, excluded_tags=frozenset({"sup"}))
+            _add_affiliations(result, author, [affiliation])
+    return result
+
+
 def _extract_tabular_affiliations(soup: BeautifulSoup) -> dict[str, list[str]]:
-    """Align bold name rows and affiliation rows in tabular author blocks."""
+    """Extract tables nested in person-name containers."""
     result: dict[str, list[str]] = {}
     for person in soup.select(".ltx_personname"):
         for table in person.select(".ltx_tabular"):
-            current_authors: list[str] = []
-            for row in table.select(".ltx_tr"):
-                cells = row.select(".ltx_td")
-                if not cells:
-                    continue
-                if any(cell.select_one(".ltx_font_bold") for cell in cells):
-                    current_authors = [
-                        _normalized_text(
-                            cell,
-                            excluded_tags=frozenset({"sup"}),
-                            excluded_classes=frozenset({"ltx_font_typewriter"}),
-                        )
-                        for cell in cells
-                    ]
-                    for author in current_authors:
-                        _add_affiliations(result, author, [])
-                    continue
-                if any(cell.select_one(".ltx_font_typewriter") for cell in cells):
-                    current_authors = []
-                    continue
-                for author, cell in zip(current_authors, cells, strict=False):
-                    affiliation = _normalized_text(
-                        cell, excluded_tags=frozenset({"sup"})
-                    )
-                    _add_affiliations(result, author, [affiliation])
+            _merge_affiliations(result, _extract_table_affiliations(table))
+    return result
+
+
+def _extract_standalone_tabular_affiliations(
+    soup: BeautifulSoup, authors: list[str]
+) -> dict[str, list[str]]:
+    """Extract standalone tables only for exact candidate-name cells."""
+    result: dict[str, list[str]] = {}
+    candidates = frozenset(" ".join(author.split()) for author in authors)
+    if not candidates:
+        return result
+    for table in soup.select(".ltx_tabular"):
+        if table.find_parent(class_="ltx_personname") is not None:
+            continue
+        if not _is_frontmatter(table):
+            continue
+        extracted = _extract_table_affiliations(table, candidates)
+        _merge_affiliations(result, extracted)
     return result
 
 
@@ -216,17 +348,239 @@ def _extract_numbered_affiliations(soup: BeautifulSoup) -> dict[str, list[str]]:
     return result
 
 
-def _extract_affiliations(html: str) -> dict[str, list[str]]:
+def _custom_affiliation_references(soup: BeautifulSoup) -> dict[str, str]:
+    """Read direct numeric references from custom affiliation paragraphs."""
+    affiliations: dict[str, str] = {}
+    for node in _frontmatter_descendants(soup):
+        if not isinstance(node, Tag) or "ltx_text" not in _class_names(node):
+            continue
+        parent = node.parent
+        if not isinstance(parent, Tag) or "ltx_p" not in _class_names(parent):
+            continue
+        if node.find_parent(class_="ltx_font_bold"):
+            continue
+        marker = next(
+            (
+                child
+                for child in node.children
+                if isinstance(child, Tag)
+                and child.name == "sup"
+                and "ltx_sup" in _class_names(child)
+            ),
+            None,
+        )
+        if marker is None:
+            continue
+        reference = _normalized_text(marker, excluded_tags=frozenset({"math"}))
+        if not reference.isdecimal():
+            continue
+        affiliation = _visible_affiliation_text(node)
+        if _valid_unmarked_affiliation(affiliation):
+            affiliations[reference] = affiliation
+    return affiliations
+
+
+def _extract_custom_numbered_affiliations(
+    soup: BeautifulSoup, authors: list[str]
+) -> dict[str, list[str]]:
+    """Map clean candidate names through nested numeric superscripts."""
+    affiliations = _custom_affiliation_references(soup)
+    candidates = {" ".join(author.split()) for author in authors}
+    references_by_author: dict[str, list[str]] = {}
+    if not affiliations or not candidates:
+        return {}
+
+    for node in _frontmatter_descendants(soup):
+        if not isinstance(node, Tag) or "ltx_text" not in _class_names(node):
+            continue
+        marker = node.find("sup", class_="ltx_sup")
+        if marker is None:
+            continue
+        candidate = _normalized_text(
+            node,
+            excluded_tags=_AFFILIATION_EXCLUDED_TAGS,
+            excluded_classes=frozenset({"ltx_ERROR"}),
+            text_separator="",
+        )
+        if candidate not in candidates:
+            continue
+        marker_text = _normalized_text(marker, excluded_tags=frozenset({"math"}))
+        references = [
+            reference
+            for reference in re.findall(r"\d+", marker_text)
+            if reference in affiliations
+        ]
+        if references:
+            references_by_author.setdefault(candidate, references)
+
+    result: dict[str, list[str]] = {}
+    for author in authors:
+        candidate = " ".join(author.split())
+        references = references_by_author.get(candidate, [])
+        if references:
+            _add_affiliations(
+                result, candidate, [affiliations[ref] for ref in references]
+            )
+    return result
+
+
+def _extract_thanks_affiliation(note: Tag) -> str | None:
+    content = note.select_one(".ltx_note_content") or note
+    text = _visible_affiliation_text(content)
+    text = _THANKS_TRAILING_RE.sub("", text)
+    text = _clean_affiliation_string(text).strip(" .")
+    return text if _valid_unmarked_affiliation(text) else None
+
+
+def _extract_plain_author_affiliation(person: Tag, authors: list[str]) -> str | None:
+    text = _visible_affiliation_text(
+        person,
+        extra_excluded_classes=frozenset(
+            {"ltx_note", "ltx_author_notes", "ltx_role_affiliation"}
+        ),
+    )
+    for author in sorted(authors, key=len, reverse=True):
+        text = text.replace(" ".join(author.split()), "")
+    text = _clean_affiliation_string(text)
+    return text if _valid_unmarked_affiliation(text) else None
+
+
+def _supported_affiliation_paragraph(paragraph: Tag) -> bool:
+    if _is_excluded_fallback_node(paragraph):
+        return False
+    if "ltx_align_center" in _class_names(paragraph):
+        return True
+    parent = paragraph.parent
+    if isinstance(parent, Tag) and "ltx_align_center" in _class_names(parent):
+        return True
+    return paragraph.find_parent(class_="ltx_logical-block") is not None
+
+
+def _numeric_superscript(node: Tag) -> bool:
+    return (
+        node.name == "sup"
+        and "ltx_sup" in _class_names(node)
+        and _normalized_text(node, excluded_tags=frozenset({"math"})).isdecimal()
+    )
+
+
+def _paragraph_affiliations(paragraph: Tag) -> list[str]:
+    """Split one supported paragraph at numeric references or line breaks."""
+    if not _is_frontmatter(paragraph) or not _supported_affiliation_paragraph(
+        paragraph
+    ):
+        return []
+    children = list(paragraph.children)
+    has_numeric_marker = any(
+        isinstance(child, Tag) and _numeric_superscript(child) for child in children
+    )
+    has_break = any(isinstance(child, Tag) and child.name == "br" for child in children)
+    if not has_numeric_marker and not has_break:
+        if paragraph.find("sup", class_="ltx_sup") is not None:
+            return []
+        text = _visible_affiliation_text(paragraph)
+        return [text] if _valid_unmarked_affiliation(text) else []
+
+    result: list[str] = []
+    parts: list[str] = []
+    saw_numeric_marker = False
+
+    def retain_current() -> None:
+        text = _clean_affiliation_string(" ".join(parts))
+        parts.clear()
+        if _valid_unmarked_affiliation(text):
+            result.append(text)
+
+    for child in children:
+        if isinstance(child, NavigableString):
+            parts.append(str(child))
+            continue
+        if not isinstance(child, Tag):
+            continue
+        if child.name == "sup":
+            if _numeric_superscript(child):
+                if saw_numeric_marker:
+                    retain_current()
+                else:
+                    parts.clear()
+                saw_numeric_marker = True
+            continue
+        if child.name == "br":
+            retain_current()
+            continue
+        parts.append(
+            _normalized_text(
+                child,
+                excluded_tags=_AFFILIATION_EXCLUDED_TAGS,
+                excluded_classes=_AFFILIATION_EXCLUDED_CLASSES,
+            )
+        )
+    retain_current()
+    return result
+
+
+def _extract_unmarked_affiliations(
+    soup: BeautifulSoup, authors: list[str]
+) -> list[str]:
+    """Extract Option B institutions in frontmatter source order."""
+    result: list[str] = []
+    selector = (
+        ".ltx_note_frontmatter.ltx_role_thanks, "
+        ".ltx_authors .ltx_personname, "
+        ".ltx_authors .ltx_contact.ltx_role_email, "
+        "p.ltx_p"
+    )
+    for node in soup.select(selector):
+        if not _is_frontmatter(node):
+            continue
+        classes = _class_names(node)
+        extracted: list[str] = []
+        if "ltx_role_thanks" in classes:
+            affiliation = _extract_thanks_affiliation(node)
+            if affiliation is not None:
+                extracted.append(affiliation)
+        elif "ltx_personname" in classes:
+            affiliation = _extract_plain_author_affiliation(node, authors)
+            if affiliation is not None:
+                extracted.append(affiliation)
+        elif "ltx_role_email" in classes:
+            affiliation = _visible_affiliation_text(node)
+            if _valid_unmarked_affiliation(affiliation):
+                extracted.append(affiliation)
+        elif node.name == "p":
+            extracted.extend(_paragraph_affiliations(node))
+        for affiliation in extracted:
+            if affiliation not in result:
+                result.append(affiliation)
+    return result
+
+
+def _extract_affiliations(
+    html: str, authors: list[str] | None = None
+) -> dict[str, list[str]]:
     """Author -> affiliation pairs from supported arXiv HTML layouts."""
     soup = BeautifulSoup(html, "html.parser")
+    candidate_authors = list(authors) if authors is not None else []
     result: dict[str, list[str]] = {}
     for extracted in (
         _extract_inline_affiliations(soup),
         _extract_numbered_affiliations(soup),
         _extract_tabular_affiliations(soup),
+        _extract_standalone_tabular_affiliations(soup, candidate_authors),
+        _extract_custom_numbered_affiliations(soup, candidate_authors),
     ):
         _merge_affiliations(result, extracted)
-    return result
+    if any(result.values()) or not candidate_authors:
+        return result
+
+    shared = _extract_unmarked_affiliations(soup, candidate_authors)
+    if not shared:
+        return result
+    return {
+        candidate: list(shared)
+        for author in candidate_authors
+        if (candidate := " ".join(author.split()))
+    }
 
 
 class ArxivHtmlAffiliationFetcherCore:
@@ -318,7 +672,7 @@ class ArxivHtmlAffiliationFetcherCore:
                 continue
 
             fetched += 1
-            affs = _extract_affiliations(html)
+            affs = _extract_affiliations(html, paper.authors)
             if any(affs.values()):
                 paper.affiliations = affs
                 with_affiliations += 1
